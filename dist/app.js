@@ -1,8 +1,8 @@
-import { hardware, models, runtimes, benchmarks, GiB } from './catalogue.js';
+import { hardware, models, runtimes, benchmarks, qualityIndex, GiB } from './catalogue.js';
 import { calculate, validateHardware, rankHardware } from './calculator.js';
 
 const $ = id => document.getElementById(id);
-const state = { mode: 'model', hardwareId: 'mini-pro-48', modelId: 'qwen38-27b', bits: 4, cacheBits: 16, context: 131072, currency: 'USD', customPriceCurrency: 'USD', overrides: new Map(), comparison: [], detail: null };
+const state = { mode: 'model', hardwareId: 'mini-pro-48', modelId: 'qwen38-27b', bits: 4, cacheBits: 16, context: 131072, currency: 'USD', customPriceCurrency: 'USD', overrides: new Map(), comparison: [], detail: null, qualityMetric: 'score' };
 const labels = { comfortable: 'Comfortable fit', tight: 'Tight fit', offload: 'CPU offload', insufficient: 'Doesn’t fit', unavailable: 'Unavailable' };
 const resident = result => ['comfortable', 'tight'].includes(result.status);
 const gib = bytes => `${(bytes / GiB).toLocaleString('en-US', { maximumFractionDigits: 1 })} GiB`;
@@ -83,6 +83,28 @@ function memoryBar(result) {
   if (!result.availableBytes) return null;
   return el('div', { className: `mini-bar ${result.status}`, 'aria-hidden': 'true' }, ...[result.weightsBytes, result.cacheBytes, result.workspaceBytes].map(bytes => el('span', { style: `width:${Math.min(100, bytes / result.availableBytes * 100)}%;flex-shrink:0` })));
 }
+// Bar length is relative to the best catalogue model on that metric; hue runs red (0) to green (best).
+const qualityMax = Object.fromEntries(qualityIndex.metrics.map(q => [q.id, Math.max(...models.map(m => m.quality?.[q.id] ?? 0))]));
+function qualityBar(value, metric) {
+  const share = qualityMax[metric] ? value / qualityMax[metric] : 0;
+  return el('span', { className: 'quality-bar', 'aria-hidden': 'true' }, el('span', { style: `width:${Math.max(share * 100, 2)}%;background:hsl(${Math.round(share * 120)} 55% 45%)` }));
+}
+function qualityValue(m, metric) {
+  const q = qualityIndex.metrics.find(x => x.id === metric);
+  return `${m.quality[metric]}${q.unit}`;
+}
+function qualityCell(m) {
+  const metric = state.qualityMetric;
+  if (!m.quality) return el('td', {}, el('span', { className: 'memory-value' }, '—'), el('span', { className: 'memory-label' }, 'Not scored'));
+  const note = metric === 'score' ? m.quality.variant ?? 'Default' : qualityIndex.metrics.find(x => x.id === metric).source;
+  return el('td', {}, el('span', { className: 'memory-value' }, qualityValue(m, metric)), qualityBar(m.quality[metric], metric), el('span', { className: 'memory-label' }, note));
+}
+function qualityHeader() {
+  const select = el('select', { className: 'quality-select', 'aria-label': 'Quality metric' }, ...qualityIndex.metrics.map(q => el('option', { value: q.id, ...(q.id === state.qualityMetric ? { selected: '' } : {}) }, q.id === 'score' ? 'QUALITY' : q.label.toUpperCase())));
+  select.addEventListener('change', () => { state.qualityMetric = select.value; render(); });
+  return select;
+}
+
 function memoryCell(h, m, r) {
   if (state.mode === 'hardware') return el('td', {}, el('span', { className: 'memory-value' }, r.requiredBytes ? gib(r.requiredBytes) : '—'), el('span', { className: 'memory-label' }, `total at ${state.bits}-bit`));
   const capacity = h.topology === 'dedicated' ? h.vramBytes : h.ramBytes;
@@ -104,6 +126,7 @@ function resultRow(h, m, r, picks) {
   const speed = r.performance.benchmark;
   return el('tr', { className: pick ? 'recommended' : null },
     el('td', {}, pick ? el('span', { className: 'pick-label' }, pick) : null, el('div', { className: 'name-cell' }, el('span', { className: 'machine-icon', 'aria-hidden': 'true' }, isHardware ? '◇' : h.topology === 'dedicated' ? '▥' : h.platform === 'cpu' ? '▤' : '▣'), name)),
+    isHardware ? qualityCell(m) : null,
     memoryCell(h, m, r),
     el('td', {}, badge(r), el('span', { className: 'fit-note' }, r.requiredBytes ? `${gib(r.requiredBytes)} / ${gib(r.availableBytes)} usable` : 'Check inputs'), memoryBar(r)),
     p,
@@ -149,7 +172,7 @@ function render() {
   $('results-title').textContent = state.mode === 'hardware' ? 'Your model shortlist' : 'Your hardware shortlist';
   $('result-summary').textContent = `${filtered.length} results · ${state.mode === 'model' ? selectedModel.name : selectedHardware.name} · ${state.bits}-bit · ${Number.isFinite(state.context) ? state.context.toLocaleString() : '—'} context`;
   $('sort-note').textContent = state.mode === 'hardware' ? 'SMALLEST TO LARGEST MODEL' : 'SORTED BY SYSTEM COST ↑';
-  const table = el('table', { className: 'results-table' }, el('caption', { className: 'sr-only' }, 'Memory, cost, and performance evidence for your settings'), el('thead', {}, el('tr', {}, ...[state.mode === 'hardware' ? 'MODEL' : 'HARDWARE', state.mode === 'hardware' ? 'REQUIRED' : 'MEMORY', 'MEMORY FIT', 'SYSTEM COST', 'PERFORMANCE', state.mode === 'hardware' ? 'SELECT' : 'COMPARE'].map(t => el('th', { scope: 'col' }, t)))), el('tbody', {}, ...filtered.map(({ h, m, r }) => resultRow(h, m, r, picks))));
+  const table = el('table', { className: 'results-table' }, el('caption', { className: 'sr-only' }, 'Memory, cost, and performance evidence for your settings'), el('thead', {}, el('tr', {}, ...[state.mode === 'hardware' ? 'MODEL' : 'HARDWARE', state.mode === 'hardware' ? qualityHeader() : null, state.mode === 'hardware' ? 'REQUIRED' : 'MEMORY', 'MEMORY FIT', 'SYSTEM COST', 'PERFORMANCE', state.mode === 'hardware' ? 'SELECT' : 'COMPARE'].filter(Boolean).map(t => el('th', { scope: 'col' }, t)))), el('tbody', {}, ...filtered.map(({ h, m, r }) => resultRow(h, m, r, picks))));
   $('results').replaceChildren(filtered.length ? table : el('p', { className: 'empty-message' }, 'No compatible configurations at these settings. Try a smaller model, shorter context, or turn off the compatibility filter.'));
   renderComparison();
 }
@@ -195,10 +218,16 @@ function openDetails(hardwareId, modelId) {
   content.append(breakdown, el('p', {}, `Weights use ${r.weightsEstimated ? 'an estimate (parameters × bits ÷ 8 + 10%); no matching GGUF size is recorded' : 'the summed GGUF file size'}. Runtime workspace and OS reserves are planning allowances. Verify actual runtime allocation before purchasing.`), el('p', {}, `Model license: ${m.license}. ${m.nativeContext ? `Native context: ${m.nativeContext.toLocaleString()} tokens; up to ${m.maxContext.toLocaleString()} with YaRN rope scaling in a runtime that supports it.` : `Context limit: ${m.maxContext.toLocaleString()} tokens.`}`));
   if (m.activeParameters) content.append(el('p', {}, 'Mixture of experts: the entire stored model must fit; its active-parameter count does not determine storage memory.'));
   if (h.note) content.append(el('p', {}, h.note));
+  content.append(el('h3', {}, 'Model quality'), el('p', {}, m.quality ? `${qualityIndex.name}: ${m.quality.score}${m.quality.variant ? ` (${m.quality.variant} variant)` : ''}. Measured by Artificial Analysis on hosted endpoints, not on this ${state.bits}-bit GGUF; quantization can lower quality, especially on smaller models. Compare scores only within the same index version. Snapshot ${qualityIndex.checkedAt}.` : `No current independent ${qualityIndex.name} score. Vendor model-card numbers are self-reported and are not shown.`));
+  if (m.quality) {
+    const bars = el('dl', { className: 'quality-breakdown' });
+    for (const q of qualityIndex.metrics) bars.append(el('div', {}, el('dt', {}, `${q.label} · ${q.source}`), el('dd', {}, el('span', { className: 'memory-value' }, qualityValue(m, q.id)), qualityBar(m.quality[q.id], q.id))));
+    content.append(bars, el('p', {}, 'Bars compare against the best model in this catalogue on each measure.'), link('Score source: Artificial Analysis ↗', m.quality.url));
+  }
   content.append(el('h3', {}, 'Performance evidence'), el('p', {}, r.performance.benchmark ? `${r.performance.benchmark.tokensPerSecond} tokens/second measured. ${r.performance.benchmark.conditions}` : 'No matching measured benchmark is bundled. Memory fit alone does not establish responsiveness.'));
   if (r.performance.benchmark) content.append(link('Benchmark source ↗', r.performance.benchmark.source));
   if (r.performance.bandwidthCeiling) content.append(el('p', {}, `≤ ${Math.floor(r.performance.bandwidthCeiling)} tokens/second — bandwidth ceiling, not expected speed. Actual decoding is affected by compute, cache traffic, context depth, runtime and thermals.`));
-  content.append(el('h3', {}, 'Software & getting started'), el('p', {}, 'Documentation guidance, not a setup tested on your machine. Exact model repository:'), link(`Qwen/${m.artifactUrl.split('/').pop()} ↗`, m.artifactUrl));
+  content.append(el('h3', {}, 'Software & getting started'), el('p', {}, 'Documentation guidance, not a setup tested on your machine. Exact model repository:'), link(`${m.artifactUrl.split('/').slice(-2).join('/')} ↗`, m.artifactUrl));
   for (const id of r.runtimeIds) {
     const rt = runtimes.find(item => item.id === id);
     content.append(el('div', { className: 'runtime-block' }, link(`${rt.name} ↗`, rt.docsUrl), el('p', {}, rt.setupNote)));

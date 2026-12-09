@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hardware, models, runtimes, benchmarks, GiB } from '../dist/catalogue.js';
+import { hardware, models, runtimes, benchmarks, qualityIndex, GiB } from '../dist/catalogue.js';
 import { calculate } from '../dist/calculator.js';
 
 test('MacBook presets cover recent M-series generations', () => {
@@ -68,4 +68,14 @@ test('hybrid and sliding-window models keep long-context caches small', () => {
 test('models whose context passes the native length say so', () => {
   for (const m of models.filter(m => m.nativeContext)) assert.ok(m.nativeContext < m.maxContext, m.id);
   assert.ok(models.some(m => m.maxContext >= 1_000_000));
+});
+
+test('quality scores are dated, sourced snapshots', () => {
+  assert.match(qualityIndex.checkedAt, /^\d{4}-\d{2}-\d{2}$/);
+  const scored = models.filter(m => m.quality);
+  assert.ok(scored.length >= 10);
+  for (const m of scored) {
+    for (const q of qualityIndex.metrics) assert.ok(m.quality[q.id] >= 0 && m.quality[q.id] <= 100, `${m.id} ${q.id}`);
+    assert.match(m.quality.url, /^https:\/\/artificialanalysis\.ai\/models\//, m.id);
+  }
 });

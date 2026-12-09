@@ -67,6 +67,7 @@ function model(id, repo, parameters, cache, maxContext, q4GB, q8GB, extra = {}) 
 const lms = repo => `https://huggingface.co/lmstudio-community/${repo}-GGUF`;
 const unsloth = repo => `https://huggingface.co/unsloth/${repo}-GGUF`;
 const bartowski = repo => `https://huggingface.co/bartowski/${repo}-GGUF`;
+const file = (gb, source, quant) => ({ bytes: Math.round(gb * 1e9), source, quant });
 const K = 1024;
 
 // maxContext is the longest documented length; nativeContext marks models that reach it only with YaRN rope scaling.
@@ -77,6 +78,7 @@ export const models = [
   model('inkling2-mini', 'Inkling-2-Mini', 26.39, [gqa(8, 8, 128), gqa(40, 8, 128, 1024)], 1024 * K, 17.478094048, 27.820099168, { org: 'thinkingmachines', name: 'Inkling 2 Mini', gguf: lms('Inkling-2-Mini'), activeParameters: 3.4e9, purpose: 'Looped laptop MoE', license: 'Apache 2.0', verifiedAt: '2026-11-24' }),
   model('qwen38-27b', 'Qwen3.8-27B', 27.78, [gqa(16, 4, 256)], 1_000_000, 16.810714336, 29.047084256, { nativeContext: 256 * K, gguf: lms('Qwen3.8-27B'), stateBytes: deltaNet(48, 16, 48), purpose: 'Latest dense Qwen', license: 'Apache 2.0' }),
   model('gemma4-31b', 'gemma-4-31B-it', 31.27, [gqa(50, 16, 256, 1024), gqa(10, 4, 512)], 256 * K, 18.32373344, 33.150364736, { org: 'google', name: 'Gemma 4 31B', gguf: unsloth('gemma-4-31B-it'), purpose: 'Largest dense Gemma', license: 'Apache 2.0' }),
+  model('flint-v11', 'flint-v1.1', 39.79, [gqa(14, 4, 128), gqa(35, 4, 128, 513)], 256 * K, 24.166841216, 42.350359424, { org: 'RecursiveSI', name: 'Flint v1.1', gguf: lms('flint-v1.1'), activeParameters: 2.5e9, purpose: 'Sliding-window small-active MoE', license: 'Apache 2.0', verifiedAt: '2026-12-09' }),
   // 35B core + 20B n-gram embedding + 2B MTP, 3B active (model card). The 1-head indexer on the 10 full layers is counted uncompressed.
   model('qwen4-35b', 'Qwen4-35B-A3B', 56.82, [gqa(10, 2, 256), { layers: 10, perToken: 128 }], 1024 * K, 36.07819184, 59.99323152, { gguf: lms('Qwen4-35B-A3B'), stateBytes: deltaNet(30, 16, 32), activeParameters: 3e9, purpose: 'Latest small-active Qwen MoE', license: 'Apache 2.0', verifiedAt: '2026-12-08' }),
   model('mistral-medium-35', 'Mistral-Medium-3.5-128B', 127.7, [gqa(88, 8, 128)], 256 * K, 78.409343008, 132.85442384, { org: 'mistralai', name: 'Mistral Medium 3.5 128B', gguf: bartowski('mistralai_Mistral-Medium-3.5-128B'), purpose: 'Large dense model', license: 'Modified MIT — revenue limits apply' }),
@@ -86,19 +88,63 @@ export const models = [
   model('qwen38-flash-next', 'Qwen3.8-Flash-Next', 180, [gqa(12, 2, 256)], 1_000_000, 119.15072224, 188.224949792, { nativeContext: 256 * K, gguf: lms('Qwen3.8-Flash-Next'), stateBytes: deltaNet(36, 16, 48), activeParameters: 6e9, purpose: 'Sparse hybrid MoE', license: 'Qwen Community License — check use terms' }),
   // Sparse attention keeps a 4-head x 128-dim indexer key per token on all 60 layers (counted in full); 4B+ MTP and vision weights included in parameters.
   model('minimax-m31-flash', 'MiniMax-M3.1-Flash', 220.49, [gqa(60, 4, 128), { layers: 60, perToken: 512 }], 1024 * K, 249.4, 259.08, { org: 'MiniMaxAI', gguf: unsloth('MiniMax-M3.1-Flash'), purpose: 'Fast multimodal agent MoE', license: 'MiniMax Community License — check use terms' }),
+  // V4 cache: every layer keeps a 128-token window (llama.cpp allocates 768 cells), ratio-4 layers add a 512 latent + 128 indexer key per 4 tokens, ratio-128 layers a 512 latent per 128 tokens.
+  // Experts ship as FP4, so no Q4_K_M/Q8_0 exists: 4-bit is the MXFP4 build, 8-bit the unsloth UD-Q8_K_XL (FP4 experts kept). Total counts packed FP4 weights at full size plus MTP/draft layers.
+  model('dsv4-flash', 'DeepSeek-V4-Flash-0731', 304.18, [{ layers: 43, perToken: 512, window: 768 }, { layers: 21, perToken: 160 }, { layers: 20, perToken: 4 }], 1024 * K, null, null, { org: 'deepseek-ai', name: 'DeepSeek V4 Flash', nativeContext: 64 * K, gguf: lms('DeepSeek-V4-Flash-0731'), weightsByBits: { 4: file(156.378345408, lms('DeepSeek-V4-Flash-0731'), 'MXFP4'), 8: file(161.86961552, unsloth('DeepSeek-V4-Flash-0731'), 'UD-Q8_K_XL') }, activeParameters: 13e9, purpose: 'Compressed-attention MoE', license: 'MIT', verifiedAt: '2026-12-09' }),
   // RoPE-free MLA on 11 sparse layers plus 34 Kimi Delta Attention layers; the indexer key is counted in full although the config hints at 4x pooling.
   model('glm53-flash', 'GLM-5.3-Flash', 321.32, [mla(11, 512, 0), { layers: 11, perToken: 128 }], 1024 * K, 200.828233184, 341.502043648, { org: 'zai-org', gguf: bartowski('GLM-5.3-Flash-BF16'), stateBytes: deltaNet(34, 64, 64), activeParameters: 18e9, purpose: 'Hybrid linear-attention coding MoE', license: 'MIT', verifiedAt: '2026-12-08' }),
   model('qwen35-397b', 'Qwen3.5-397B-A17B', 403.4, [gqa(15, 2, 256)], 1_010_000, 240.590681792, 421.507365024, { nativeContext: 256 * K, gguf: lms('Qwen3.5-397B-A17B'), stateBytes: deltaNet(45, 16, 64), activeParameters: 17e9, purpose: 'Flagship open Qwen', license: 'Apache 2.0' }),
+  model('minimax-m3', 'MiniMax-M3', 427.04, [gqa(60, 4, 128), { layers: 60, perToken: 512 }], 1024 * K, 261.28, 453.61, { org: 'MiniMaxAI', gguf: bartowski('MiniMax-M3'), purpose: 'Flagship multimodal agent MoE', license: 'MiniMax Community License — check use terms' }),
   model('ling31-flash', 'Ling-3.1-flash-1019', 572.12, [mla(9, 512, 64)], 256 * K, 357.969521856, 608.380104352, { org: 'inclusionAI', gguf: bartowski('Ling-3.1-flash-1019'), stateBytes: deltaNet(63, 64, 64), activeParameters: 25e9, purpose: 'Large hybrid linear-attention MoE', license: 'MIT', verifiedAt: '2026-11-24' }),
   model('inkling2-small', 'Inkling-2-Small', 594.05, [gqa(8, 8, 128), gqa(40, 8, 128, 1024)], 1024 * K, 368.981566496, 631.104882176, { org: 'thinkingmachines', name: 'Inkling 2 Small', gguf: bartowski('Inkling-2-Small'), activeParameters: 17e9, purpose: 'Sliding-window agent MoE', license: 'Apache 2.0', verifiedAt: '2026-11-24' }),
-  model('minimax-m3', 'MiniMax-M3', 427.04, [gqa(60, 4, 128), { layers: 60, perToken: 512 }], 1024 * K, 261.28, 453.61, { org: 'MiniMaxAI', gguf: bartowski('MiniMax-M3'), purpose: 'Flagship multimodal agent MoE', license: 'MiniMax Community License — check use terms' }),
   // DeepSeek sparse attention adds a 128-dim indexer key per token on top of the MLA latent.
   model('dsv32', 'DeepSeek-V3.2', 685.4, [mla(61, 512, 64), { layers: 61, perToken: 128 }], 160 * K, 405.39802432, 713.286531616, { org: 'deepseek-ai', gguf: unsloth('DeepSeek-V3.2'), activeParameters: 37e9, purpose: 'Sparse-attention MoE', license: 'MIT' }),
-  // No Q4_K_M GGUF is published; 4-bit uses the nominal estimate. 40B active is the GLM-5 family figure.
   model('glm53', 'GLM-5.3', 753.3, [mla(78, 512, 64), { layers: 21, perToken: 128 }], 1024 * K, null, 801.357677216, { org: 'zai-org', gguf: unsloth('GLM-5.3'), activeParameters: 40e9, purpose: 'Frontier coding MoE', license: 'GLM-5.3 license — check use terms' }),
+  // No Q4_K_M GGUF is published; 4-bit uses the nominal estimate. 40B active is the GLM-5 family figure.
+  // V4.1: compressed KV (512 latent + 128 indexer key) lives only on source layers 2, 8, 14 (one entry per 2 tokens) and 20 (one per token); other layers read them. Total includes 196.6B Engram tables, draft layers and vision.
+  model('dsv41-flash', 'DeepSeek-V4.1-Flash-1017', 763.21, [{ layers: 40, perToken: 512, window: 768 }, { layers: 3, perToken: 320 }, { layers: 1, perToken: 640 }], 1024 * K, null, null, { org: 'deepseek-ai', name: 'DeepSeek V4.1 Flash', nativeContext: 64 * K, gguf: unsloth('DeepSeek-V4.1-Flash-1017'), weightsByBits: { 4: file(500.707576573, unsloth('DeepSeek-V4.1-Flash-1017'), 'UD-Q4_K_XL'), 8: file(508.376763197, unsloth('DeepSeek-V4.1-Flash-1017'), 'UD-Q8_K_XL') }, activeParameters: 16e9, purpose: 'Engram compressed-attention MoE', license: 'MIT', verifiedAt: '2026-12-09' }),
   model('kimi-k2-thinking', 'Kimi-K2-Thinking', 1026.4, [mla(61, 512, 64)], 256 * K, 624.017304704, 1091.053888384, { org: 'moonshotai', gguf: bartowski('moonshotai_Kimi-K2-Thinking'), activeParameters: 32e9, purpose: 'Trillion-parameter MoE', license: 'Modified MIT — check use terms' }),
   // 9 layers reuse layer 35's latent and 28 share an indexer, so 63 MLA caches and 44 indexer keys. Only UD-Q4_K_XL exists, so 4-bit uses the nominal estimate.
   model('mistral-large-4', 'Mistral-Large-4-1T-A52B', 1053.23, [mla(63, 512, 64), { layers: 44, perToken: 128 }], 1024 * K, null, 1115.15034085, { org: 'mistralai', name: 'Mistral Large 4', gguf: unsloth('Mistral-Large-4-1T-A52B'), activeParameters: 52e9, purpose: 'Trillion-parameter sparse-attention MoE', license: 'Mistral open-weight license — MaaS limits apply', verifiedAt: '2026-11-24' }),
 ];
+
+// Quality snapshot from Artificial Analysis (attribution required). Scores come from hosted endpoints at the listed effort,
+// not from the GGUF quantizations sized above. Models AA lists as N/A or does not cover have no entry.
+export const qualityIndex = {
+  name: 'Artificial Analysis Intelligence Index v5.0.2', short: 'AA Index', checkedAt: '2026-12-09', url: 'https://artificialanalysis.ai/leaderboards/models',
+  // Overall index plus three of its component evaluations, each reported by AA as a percentage.
+  metrics: [
+    { id: 'score', label: 'Overall', source: 'Intelligence Index', unit: '' },
+    { id: 'coding', label: 'Coding', source: 'Terminal-Bench 4.1', unit: '%' },
+    { id: 'agentic', label: 'Agentic work', source: 'AutomationBench-AA', unit: '%' },
+    { id: 'reasoning', label: 'Hard reasoning', source: 'HLE-Diamond', unit: '%' },
+  ],
+};
+// [AA slug, index score, variant AA tested, Terminal-Bench 4.1 %, AutomationBench-AA %, HLE-Diamond %]
+const aaScores = {
+  'gemma4-26b': ['gemma-4-26b-a4b', 4, 'Reasoning', 0, 1.9, 6.2],
+  'inkling2-mini': ['inkling-2-mini', 20, null, 5.6, 41.8, 15.2],
+  'qwen38-27b': ['qwen3-8-27b', 20, 'Xhigh', 5.6, 48.2, 15.3],
+  'gemma4-31b': ['gemma-4-31b', 4, 'Reasoning', 0, 4.9, 7.2],
+  'qwen4-35b': ['qwen4-35b-a3b', 25, 'Xhigh', 21.2, 57.9, 11.1],
+  'mistral-medium-35': ['mistral-medium-3-5', 5, null, 0, 6.3, 4.7],
+  'ling32-air': ['ling-3-2-air', 23, null, 27.3, 60.8, 10.6],
+  'qwen38-flash-next': ['qwen3-8-flash-next', 28, null, 24.2, 55.9, 16.3],
+  'minimax-m31-flash': ['minimax-m3-1-flash', 29, null, 25.8, 72.5, 28.1],
+  'glm53-flash': ['glm-5-3-flash', 28, 'Max', 32.8, 60.4, 18.2],
+  'minimax-m3': ['minimax-m3', 19, null, 2.0, 21.3, 16.0],
+  'ling31-flash': ['ling-3-1-flash', 30, null, 33.3, 67.5, 17.2],
+  'inkling2-small': ['inkling-2-small', 31, null, 13.6, 45.6, 28.7],
+  'glm53': ['glm-5-3', 32, 'Max', 40.9, 62.2, 17.9],
+  'dsv41-flash': ['deepseek-v4-1-flash-1017', 32, 'Max', 32.3, 66.6, 25.3],
+  'mistral-large-4': ['mistral-large-4', 26, 'High', 24.7, 57.8, 17.3],
+};
+for (const m of models) {
+  const entry = aaScores[m.id];
+  if (entry) {
+    const [slug, score, variant, coding, agentic, reasoning] = entry;
+    m.quality = { score, variant, coding, agentic, reasoning, url: `https://artificialanalysis.ai/models/${slug}` };
+  }
+}
 
 export const benchmarks = [];
